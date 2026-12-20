@@ -1,5 +1,7 @@
 # Azure DevOps Ops for Herdr
 
+English | [繁體中文](README.zh-TW.md)
+
 A Herdr desktop panel for pull requests, CI runs, assigned work items, and optional Advanced Security alerts.
 It uses your Azure CLI authentication and confirms write actions before sending them.
 
