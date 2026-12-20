@@ -12,7 +12,7 @@ export const cards = {
     // Runs use the terminal green: some themes (win98, atom) make `done` blue.
     const runColors = { ...colors, pass: color.ansi2 || color.done };
     const icons = { pass: '✓', fail: '✗', pending: '●', skip: '⊘', none: '·' };
-    let title, subtitle, chips = [];
+    let title, subtitle, meta = '', chips = [], priorityBadge = null;
     if (this.tab === 0) {
       title = `${icons[row.checkState] || '·'} #${row.id} ${row.isDraft ? '[draft] ' : ''}${row.title}`;
       subtitle = `${row.review} · ${row.author}${row.myVote >= 5 ? ' ★' : ''}` +
@@ -26,8 +26,20 @@ export const cards = {
       subtitle = `#${row.number} · ${age(row.queuedAt)}`;
     } else if (this.tab === 2) {
       title = `● ${row.type} #${row.id} ${row.title}`;
-      subtitle = [row.state, row.iteration, row.priority != null ? `P${row.priority}` : '', age(row.changedAt)]
-        .filter(Boolean).join(' · ');
+      subtitle = [row.state, row.iteration, age(row.changedAt)].filter(Boolean).join(' · ');
+      meta = `→ ${row.assignedTo || 'Unassigned'} · by ${row.createdBy || '?'}`;
+      if (row.priority != null && row.priority !== '') {
+        const p = Number(row.priority);
+        const pColor = p <= 1 ? color.blocked : p === 2 ? color.working : color.muted;
+        priorityBadge = div().px(5).py(1).rounded(4).bg(color.raised).text_size(10).font_semibold()
+          .text_color(pColor).child(`P${row.priority}`);
+      }
+      chips = [
+        ...(row.custom || []).map((entry) => div().px(4).py(1).rounded(4).bg(color.raised)
+          .text_size(10).text_color(color.accent).child(`${entry.name}: ${entry.value}`)),
+        ...(row.tags || []).map((tag) => div().px(4).py(1).rounded(4).bg(color.raised)
+          .text_size(10).text_color(color.muted).child(tag)),
+      ];
     } else {
       title = `${row.severity} ${row.title}`;
       subtitle = [row.type, row.path].filter(Boolean).join(' · ');
@@ -52,7 +64,10 @@ export const cards = {
           this.tab === 2 ? ({ Bug: color.blocked, Task: color.working, 'User Story': color.accent,
             'Product Backlog Item': color.accent }[row.type] || color.foreground) : color.foreground)
         .child(title))
-      .child(div().text_size(11).text_color(color.muted).child(subtitle))
+      .child(h_flex().gap(6).items_center().flex_wrap()
+        .when(Boolean(priorityBadge), (element) => element.child(priorityBadge))
+        .child(div().text_size(11).text_color(color.muted).child(subtitle)))
+      .when(Boolean(meta), (element) => element.child(div().text_size(11).text_color(color.dim).child(meta)))
       .when(chips.length > 0, (element) => element.child(h_flex().flex_wrap().gap(4).children(chips)))
       .when(selected, (element) => element.child(h_flex().gap(4).children(actions.map((action) =>
         this.button(`action-${action}`, labels[action], (cx) => this.action(action, cx, row))))));

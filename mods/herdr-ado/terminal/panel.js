@@ -41,11 +41,21 @@ if (process.argv.includes('--help')) {
     rows: () => process.stdout.rows || 24,
     write: (text) => process.stdout.write(text),
     quit: () => process.exit(0),
-    pageText: (text) => {
+    pageText: (text, options = {}) => {
       restore();
-      const result = spawnSync('less', ['-R'], { input: text, stdio: ['pipe', 'inherit', 'inherit'] });
+      let rendered = text;
+      if (options.markdown) {
+        const width = Math.max(40, (process.stdout.columns || 80) - 2);
+        const glow = spawnSync('glow', ['-s', 'dark', '-w', String(width), '-'], {
+          input: text,
+          encoding: 'utf8',
+          env: { ...process.env, CLICOLOR_FORCE: '1' },
+        });
+        if (!glow.error && glow.status === 0 && glow.stdout) rendered = glow.stdout;
+      }
+      const result = spawnSync('less', ['-R'], { input: rendered, stdio: ['pipe', 'inherit', 'inherit'] });
       if (result.error?.code === 'ENOENT')
-        spawnSync('more', [], { input: text, stdio: ['pipe', 'inherit', 'inherit'] });
+        spawnSync('more', [], { input: rendered, stdio: ['pipe', 'inherit', 'inherit'] });
       enter();
     },
     openUrl: (url, onError) => {

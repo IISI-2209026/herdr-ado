@@ -11,8 +11,8 @@ import { isWebUrl, opener } from './core/browser.js';
 import { DEFAULT_CONFIG, validateConfig } from './core/config.js';
 import { resolveRemote } from './core/remote.js';
 import {
-  adoPaneIds, chooseCwd, existingPanel, filtered, keyAction, newPaneId, pruneRegistry,
-  select, tabs, terminalName, terminalPlan, viewTitle,
+  adoPaneIds, ASSIGN_ME, chooseCwd, DEFAULT_WORK_FILTER, existingPanel, filtered, keyAction, newPaneId, pruneRegistry,
+  select, tabs, terminalName, terminalPlan, usesAllWorkItems, viewTitle, WORK_SORT_OPTIONS,
 } from './ui/logic.js';
 import { actions } from './ui/actions.js';
 import { cards } from './ui/cards.js';
@@ -34,20 +34,51 @@ const spaceKey = (space, cwd) => JSON.stringify([space?.id, cwd, space?.machine]
 
 export default class Ado extends View {
   init(_props, cx) {
-    this.launcher = Boolean(props()?.overlay && props()?.mode !== 'window');
+    this.imageMode = props()?.mode === 'image';
+    this.launcher = Boolean(props()?.overlay && props()?.mode !== 'window' && !this.imageMode);
     this.handle = cx.focus_handle();
     this.scroll = ScrollHandle.new();
     this.config = DEFAULT_CONFIG;
+    if (this.imageMode) {
+      this.viewerImage = props()?.img || null;
+      this.imageZoom = this.initialImageZoom(this.viewerImage);
+      this.imagePan = { x: 0, y: 0 };
+      this.imageDrag = null;
+      this.handle.focus();
+      return;
+    }
     this.az = createAz({ run: exec, tempFile });
     this.cache = new Map();
+    this.workAllCache = new Map();
     this.lastCwd = new Map();
     this.rows = [[], [], [], []];
+    this.workAllRows = null;
+    this.workFilter = { ...DEFAULT_WORK_FILTER };
+    this.workSort = 'changed_desc';
     this.index = 0;
     this.tab = 0;
     this.view = null;
     this.viewToken = 0;
     this.input = InputState.new({ placeholder: 'Comment…' });
     this.configInput = InputState.new({ placeholder: 'Config JSON' });
+    this.workSearch = InputState.new({ placeholder: 'Filter title, #id, tag…' });
+    this.workSearchFocused = false;
+    this.workSearch.on('focus', () => {
+      this.workSearchFocused = true;
+    });
+    this.workSearch.on('blur', () => {
+      this.workSearchFocused = false;
+    });
+    this.workSearch.on('change', (_event, context) => {
+      this.workFilter = { ...this.workFilter, keyword: this.workSearch.value() };
+      this.index = 0;
+      context.notify();
+    });
+    this.workSearch.on('submit', (_event, context) => {
+      this.workSearchFocused = false;
+      this.handle.focus();
+      context.notify();
+    });
     this.input.on('submit', (_event, context) => this.submitComment(context));
     if (checking()) return;
     if (this.launcher) {
@@ -153,7 +184,9 @@ export default class Ado extends View {
         if (this.spaceKey !== key) return;
         if (this.view && (!repo || repoKey(repo) !== repoKey(this.viewRepo))) this.view = null;
         this.repo = repo && { ...repo, machine: space.machine };
-        this.rows = this.cache.get(this.repo && repoKey(this.repo)) || [[], [], [], []];
+        const keyForRepo = this.repo && repoKey(this.repo);
+        this.rows = this.cache.get(keyForRepo) || [[], [], [], []];
+        this.workAllRows = this.workAllCache.get(keyForRepo) || null;
         this.refresh(context);
       } catch (error) {
         if (this.spaceKey === key) this.message = this.az.errorMessage(error);
@@ -168,12 +201,19 @@ export default class Ado extends View {
     const repo = this.repo;
     this.refreshing = true;
     cx.spawn(async (context) => {
+      const needAllWork = usesAllWorkItems(this.workFilter);
       const jobs = [this.az.fetchPrs(repo), this.az.fetchRuns(repo, this.config.run_limit),
-        this.az.fetchWorkItems(repo, this.config.work_item_hidden_states),
-        this.config.security_tab ? this.az.fetchAlerts(repo) : Promise.resolve([])];
+        this.az.fetchWorkItems(repo, this.config.work_item_hidden_states, { assignedToMe: true }),
+        this.config.security_tab ? this.az.fetchAlerts(repo) : Promise.resolve([]),
+        needAllWork ? this.az.fetchWorkItems(repo, this.config.work_item_hidden_states, { assignedToMe: false }) :
+          Promise.resolve(null)];
       const result = await Promise.allSettled(jobs);
-      const rows = result.map((entry, index) => entry.status === 'fulfilled' ? entry.value : this.rows[index]);
+      const rows = result.slice(0, 4).map((entry, index) => entry.status === 'fulfilled' ? entry.value : this.rows[index]);
       this.cache.set(repoKey(repo), rows);
+      if (needAllWork && result[4].status === 'fulfilled' && result[4].value) {
+        this.workAllCache.set(repoKey(repo), result[4].value);
+        if (this.repo === repo) this.workAllRows = result[4].value;
+      }
       if (this.repo === repo) {
         this.rows = rows;
         this.message = result.filter((entry) => entry.status === 'rejected')
@@ -197,6 +237,22 @@ export default class Ado extends View {
       props: { mode: 'window' }, width: 440, height: 0.8,
     });
     setShared('herdr-ado.window', id);
+  }
+  initialImageZoom(img) {
+    const w = img?.width || 900;
+    return Math.max(0.1, Math.min(1, Math.round((900 / w) * 100) / 100));
+  }
+  openImageViewer(img) {
+    if (!img?.path) return;
+    openOverlay({
+      kind: 'window', key: 'herdr-ado-image', keep: false, mod: 'herdr-ado',
+      props: { mode: 'image', img }, width: 980, height: 0.85,
+    });
+  }
+  setImageZoom(next, cx, resetPan = false) {
+    this.imageZoom = Math.max(0.1, Math.min(4, Math.round(next * 100) / 100));
+    if (resetPan) this.imagePan = { x: 0, y: 0 };
+    cx.notify();
   }
   closeWindow() {
     setShared('herdr-ado.window', null);
@@ -239,9 +295,25 @@ export default class Ado extends View {
         if (found.code === 0) existing = JSON.parse(found.stdout);
         let node = '';
         if (existing?.state !== 'live') {
-          const result = await exec('node', ['-p', 'process.execPath']);
-          if (result.code !== 0) throw new Error(result.stderr);
-          node = result.stdout.trim();
+          try {
+            const result = await exec('node', ['-p', 'process.execPath']);
+            if (result.code === 0 && result.stdout.trim()) node = result.stdout.trim();
+          } catch {
+            // Desktop GUI apps may not inherit nvm/fnm PATH; fall back to interactive shell lookup.
+          }
+          if (!node) {
+            const shell = await exec('/bin/zsh', ['-ic', 'command -v node']);
+            const lines = (shell.stdout || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+            if (shell.code === 0 && lines.length) node = lines[lines.length - 1];
+          }
+          if (!node) throw new Error('Could not find node (checked PATH and zsh -ic)');
+        }
+        if (existing?.state === 'live' && existing.address) {
+          // Check panes() directly: run('pane.focus') reports failure asynchronously via toast instead of throwing.
+          const hasPane = panes().some((pane) => pane.terminal === existing.address);
+          if (hasPane) run('pane.focus', { terminal: existing.address });
+          else run('terminal.keep', { terminal: existing.address, place: 'down' });
+          return;
         }
         let address;
         for (const call of terminalPlan(repo, space, node, appHome(), existing)) {
@@ -264,8 +336,143 @@ export default class Ado extends View {
       context.notify();
     });
   }
+  workSource() {
+    if (usesAllWorkItems(this.workFilter) && this.workAllRows) return this.workAllRows;
+    return this.rows[2];
+  }
+  loadAllWorkItems(cx) {
+    if (!this.repo || this.workAllLoading) return;
+    const repo = this.repo;
+    this.workAllLoading = true;
+    this.message = 'Loading project work items…';
+    cx.notify();
+    cx.spawn(async (context) => {
+      try {
+        const items = await this.az.fetchWorkItems(repo, this.config.work_item_hidden_states, { assignedToMe: false });
+        this.workAllCache.set(repoKey(repo), items);
+        if (this.repo === repo) {
+          this.workAllRows = items;
+          this.message = null;
+          if (this.filterPicker?.field === 'assignedTo') {
+            const people = [...new Set(items.map((item) => item.assignedTo).filter(Boolean))]
+              .sort((a, b) => a.localeCompare(b));
+            const options = [
+              { value: ASSIGN_ME, label: 'Me (@Me)' },
+              ...people.map((value) => ({ value, label: value })),
+            ];
+            const index = Math.min(this.filterPicker.index, Math.max(0, options.length - 1));
+            this.filterPicker = { ...this.filterPicker, options, index };
+          }
+        }
+      } catch (error) {
+        if (this.repo === repo) this.message = this.az.errorMessage(error);
+      } finally {
+        this.workAllLoading = false;
+        context.notify();
+      }
+    });
+  }
+  openFilterPicker(field, cx) {
+    const source = this.workSource();
+    const unique = (values) => [...new Set(values.filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    let title;
+    let options;
+    let multi = true;
+    let selected = [];
+    let index = 0;
+    if (field === 'types') {
+      title = 'Filter by Type (multi)';
+      options = unique(source.map((item) => item.type)).map((value) => ({ value, label: value }));
+      selected = [...(this.workFilter.types || [])];
+    } else if (field === 'states') {
+      title = 'Filter by State (multi)';
+      options = unique(source.map((item) => item.state)).map((value) => ({ value, label: value }));
+      selected = [...(this.workFilter.states || [])];
+    } else if (field === 'createdBy') {
+      title = 'Filter by Create By (multi)';
+      options = unique(source.map((item) => item.createdBy)).map((value) => ({ value, label: value }));
+      selected = [...(this.workFilter.createdBy || [])];
+    } else if (field === 'assignedTo') {
+      title = 'Filter by Assign To (multi)';
+      const people = unique([...(this.workAllRows || source).map((item) => item.assignedTo)]);
+      options = [
+        { value: ASSIGN_ME, label: 'Me (@Me)' },
+        ...people.map((value) => ({ value, label: value })),
+      ];
+      selected = [...(this.workFilter.assignedTo || [])];
+      if (!this.workAllRows) this.loadAllWorkItems(cx);
+    } else {
+      title = 'Sort Work Items';
+      options = WORK_SORT_OPTIONS;
+      multi = false;
+      index = Math.max(0, options.findIndex((option) => option.value === this.workSort));
+    }
+    this.filterPicker = { field, title, options, multi, selected, index };
+    this.workSearchFocused = false;
+    this.handle.focus();
+    cx.notify();
+  }
+  pickFilterOption(index, cx) {
+    const picker = this.filterPicker;
+    const option = picker?.options[index];
+    if (!option) return;
+    if (!picker.multi) {
+      this.filterPicker = null;
+      this.workSort = option.value;
+      this.index = 0;
+      this.handle.focus();
+      cx.notify();
+      return;
+    }
+    let next = [...(picker.selected || [])];
+    if (picker.field === 'assignedTo' && option.value === ASSIGN_ME) {
+      next = [ASSIGN_ME];
+    } else {
+      if (picker.field === 'assignedTo') next = next.filter((value) => value !== ASSIGN_ME);
+      if (next.includes(option.value)) next = next.filter((value) => value !== option.value);
+      else next.push(option.value);
+    }
+    this.filterPicker = { ...picker, selected: next, index };
+    this.workFilter = { ...this.workFilter, [picker.field]: next };
+    if (picker.field === 'assignedTo' && usesAllWorkItems(this.workFilter) && !this.workAllRows) {
+      this.loadAllWorkItems(cx);
+    }
+    this.index = 0;
+    cx.notify();
+  }
+  selectAllFilterPicker(cx) {
+    const picker = this.filterPicker;
+    if (!picker?.multi) return;
+    const allValues = picker.options
+      .map((option) => option.value)
+      .filter((value) => picker.field !== 'assignedTo' || value !== ASSIGN_ME);
+    this.filterPicker = { ...picker, selected: allValues };
+    this.workFilter = { ...this.workFilter, [picker.field]: allValues };
+    if (picker.field === 'assignedTo' && !this.workAllRows) this.loadAllWorkItems(cx);
+    this.index = 0;
+    this.handle.focus();
+    cx.notify();
+  }
+  clearFilterPicker(cx) {
+    const picker = this.filterPicker;
+    if (!picker?.multi) return;
+    this.filterPicker = { ...picker, selected: [] };
+    this.workFilter = { ...this.workFilter, [picker.field]: [] };
+    if (picker.field === 'assignedTo' && !this.workAllRows) this.loadAllWorkItems(cx);
+    this.index = 0;
+    cx.notify();
+  }
+  resetWorkFilter(cx) {
+    this.workFilter = { ...DEFAULT_WORK_FILTER };
+    this.workSort = 'changed_desc';
+    this.workSearch.set_value('');
+    this.index = 0;
+    this.handle.focus();
+    cx.notify();
+  }
   visible() {
-    return filtered(this.rows[this.tab], this.tab, this.voteOnly, this.failuresOnly);
+    const source = this.tab === 2 ? this.workSource() : this.rows[this.tab];
+    return filtered(source, this.tab, this.voteOnly, this.failuresOnly, this.workFilter, this.workSort);
   }
   detail(kind, row, cx) {
     this.view = { kind, id: row.id, title: viewTitle(kind, row), token: ++this.viewToken };
@@ -282,7 +489,17 @@ export default class Ado extends View {
     cx.notify();
   }
   key(event, cx) {
-    const key = event.key_char || event.key;
+    const key = event.key === 'escape' ? 'escape' : (event.key_char || event.key);
+    if (this.imageMode) {
+      if (key === 'escape' || key === 'q') closeOverlay(props().overlay);
+      else if (key === '+' || key === '=') this.setImageZoom(this.imageZoom * 1.25, cx);
+      else if (key === '-' || key === '_') this.setImageZoom(this.imageZoom / 1.25, cx);
+      else if (key === '0') this.setImageZoom(this.initialImageZoom(this.viewerImage), cx, true);
+      else if (key === '1') this.setImageZoom(1, cx, true);
+      else if (key === 'o') this.open(this.viewerImage?.url, cx);
+      cx.stop_propagation();
+      return;
+    }
     if (this.confirmation) {
       if (!this.busy) {
         if (this.confirmation.error && ['enter', 'escape'].includes(key)) this.closeModal(cx);
@@ -301,6 +518,19 @@ export default class Ado extends View {
       cx.notify();
       return;
     }
+    if (this.filterPicker) {
+      if (key === 'escape') this.closeModal(cx);
+      else if (['j', 'down', 'k', 'up'].includes(key)) this.filterPicker.index = select(this.filterPicker.index,
+        ['j', 'down'].includes(key) ? 1 : -1, this.filterPicker.options.length);
+      else if (key === ' ' && this.filterPicker.multi) this.pickFilterOption(this.filterPicker.index, cx);
+      else if (key === 'enter') {
+        if (this.filterPicker.multi) this.closeModal(cx);
+        else this.pickFilterOption(this.filterPicker.index, cx);
+      }
+      cx.stop_propagation();
+      cx.notify();
+      return;
+    }
     if (this.comment) {
       if (key === 'escape') this.closeModal(cx);
       cx.stop_propagation();
@@ -311,6 +541,14 @@ export default class Ado extends View {
       else if (key === 'o') this.open(this.detailUrl, cx);
       else if (key === 'r') this.loadDetail(cx);
       cx.stop_propagation();
+      return;
+    }
+    if (this.tab === 2 && this.workSearchFocused) {
+      if (key === 'escape') {
+        this.workSearchFocused = false;
+        this.handle.focus();
+        cx.notify();
+      }
       return;
     }
     if (this.editingConfig) {

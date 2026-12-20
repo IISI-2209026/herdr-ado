@@ -23,9 +23,78 @@ export function viewTitle(kind, row) {
   if (kind === 'run') return `${failed(row) ? 'Logs' : 'Run'} · ${row.pipeline} #${row.number}`;
   return `${row.type} #${row.id} · ${row.title}`;
 }
-export function filtered(rows, tab, voteOnly, failuresOnly) {
+export const WORK_SORT_OPTIONS = [
+  { value: 'changed_desc', label: 'Updated ↓' },
+  { value: 'changed_asc', label: 'Updated ↑' },
+  { value: 'priority_asc', label: 'Priority ↑' },
+  { value: 'priority_desc', label: 'Priority ↓' },
+  { value: 'id_desc', label: 'ID ↓' },
+  { value: 'id_asc', label: 'ID ↑' },
+];
+export const ASSIGN_ME = '__me__';
+export const DEFAULT_WORK_FILTER = { types: [], states: [], assignedTo: [ASSIGN_ME], createdBy: [], keyword: '' };
+export const usesAllWorkItems = (filter) => {
+  const list = filter?.assignedTo;
+  if (!Array.isArray(list)) return false;
+  return list.length === 0 || list.some((value) => value !== ASSIGN_ME);
+};
+export const hasWorkFilter = (filter, sort) =>
+  Boolean(
+    filter?.types?.length ||
+    filter?.states?.length ||
+    filter?.createdBy?.length ||
+    filter?.keyword?.trim() ||
+    usesAllWorkItems(filter) ||
+    (sort && sort !== 'changed_desc'),
+  );
+export function sortWorkItems(rows, sort = 'changed_desc') {
+  const list = [...rows];
+  const pri = (row, fallback) => (row.priority != null && row.priority !== '' ? Number(row.priority) : fallback);
+  const time = (row) => Date.parse(row.changedAt || '') || 0;
+  list.sort((a, b) => {
+    if (sort === 'changed_asc') return time(a) - time(b);
+    if (sort === 'priority_asc') return pri(a, 99) - pri(b, 99) || time(b) - time(a);
+    if (sort === 'priority_desc') return pri(b, -1) - pri(a, -1) || time(b) - time(a);
+    if (sort === 'id_desc') return Number(b.id) - Number(a.id);
+    if (sort === 'id_asc') return Number(a.id) - Number(b.id);
+    return time(b) - time(a);
+  });
+  return list;
+}
+export function filterAndSortWorkItems(rows, filter = DEFAULT_WORK_FILTER, sort = 'changed_desc') {
+  const keyword = String(filter?.keyword || '').trim().toLowerCase();
+  const types = Array.isArray(filter?.types) ? filter.types : [];
+  const states = Array.isArray(filter?.states) ? filter.states : [];
+  const assigned = Array.isArray(filter?.assignedTo) ? filter.assignedTo : [ASSIGN_ME];
+  const creators = Array.isArray(filter?.createdBy) ? filter.createdBy : [];
+  const filterAssigned = assigned.length > 0 && !(assigned.length === 1 && assigned[0] === ASSIGN_ME);
+  const list = rows.filter((row) => {
+    if (types.length && !types.includes(row.type)) return false;
+    if (states.length && !states.includes(row.state)) return false;
+    if (filterAssigned && !assigned.includes(row.assignedTo || '')) return false;
+    if (creators.length && !creators.includes(row.createdBy || '')) return false;
+    if (keyword) {
+      const hay = [
+        `#${row.id}`,
+        String(row.id),
+        row.title || '',
+        row.type || '',
+        row.state || '',
+        row.assignedTo || '',
+        row.createdBy || '',
+        ...(row.custom || []).flatMap((entry) => [entry.name, entry.value]),
+        ...(row.tags || []),
+      ].join(' ').toLowerCase();
+      if (!hay.includes(keyword)) return false;
+    }
+    return true;
+  });
+  return sortWorkItems(list, sort);
+}
+export function filtered(rows, tab, voteOnly, failuresOnly, workFilter, workSort) {
   if (tab === 0 && voteOnly) return rows.filter((row) => row.isReviewer && row.myVote === 0 && !row.isAuthor);
   if (tab === 1 && failuresOnly) return rows.filter(failed);
+  if (tab === 2) return filterAndSortWorkItems(rows, workFilter, workSort);
   return rows;
 }
 export const select = (index, delta, length) => Math.max(0, Math.min(length - 1, index + delta));

@@ -115,6 +115,7 @@ let defaultsPromise;
 const repoCache = new Map();
 const userCache = new Map();
 const stateCache = new Map();
+const projectMetaCache = new Map();
 let allReposPromise;
 // ---------------------------------------------------------------- identity
 
@@ -467,18 +468,78 @@ async function retryRun(r, run, plan) {
 // ---------------------------------------------------------------- work items
 
 const FIELDS = ['System.Id', 'System.Title', 'System.State', 'System.WorkItemType', 'System.ChangedDate',
-  'System.IterationPath', 'Microsoft.VSTS.Common.Priority'];
+  'System.IterationPath', 'Microsoft.VSTS.Common.Priority', 'System.AssignedTo', 'System.CreatedBy', 'System.Tags'];
 const wiqlString = (text) => `'${String(text).replace(/'/g, "''")}'`;
 
 // The project is spelled out: `az boards query` doesn't bind @project, so a query using it matches nothing.
-function wiql(hidden, project) {
-  return `SELECT ${FIELDS.map((field) => `[${field}]`).join(',')} FROM WorkItems ` +
-    `WHERE [System.AssignedTo] = @Me AND [System.TeamProject] = ${wiqlString(project)} ` +
-    `AND [System.State] NOT IN (${hidden.map(wiqlString).join(',')}) ORDER BY [System.ChangedDate] DESC`;
+function wiql(hidden, project, { assignedToMe = true, extraFields = [] } = {}) {
+  const selectFields = [...new Set([...FIELDS, ...extraFields])];
+  const filters = [
+    ...(assignedToMe ? ['[System.AssignedTo] = @Me'] : []),
+    `[System.TeamProject] = ${wiqlString(project)}`,
+    ...(hidden.length ? [`[System.State] NOT IN (${hidden.map(wiqlString).join(',')})`] : []),
+  ];
+  return `SELECT ${selectFields.map((field) => `[${field}]`).join(',')} FROM WorkItems ` +
+    `WHERE ${filters.join(' AND ')} ORDER BY [System.ChangedDate] DESC`;
 }
 
-function toWorkItem(w, r) {
+// Each project can localize Completed/Removed states and define Custom.* fields; read both once from metadata.
+async function projectMeta(r) {
+  const key = `${r.org}/${r.project}`;
+  if (!projectMetaCache.has(key)) {
+    projectMetaCache.set(
+      key,
+      invoke(r, 'wit', 'workItemTypes', { project: r.project })
+        .then((data) => {
+          const hiddenStates = new Set();
+          const customMap = new Map();
+          for (const type of value(data)) {
+            for (const state of type.states || []) {
+              if (state.name && ['Completed', 'Removed'].includes(state.category)) hiddenStates.add(state.name);
+            }
+            for (const field of type.fieldInstances || []) {
+              const ref = field.referenceName || '';
+              if (ref.startsWith('Custom.') && !customMap.has(ref)) {
+                customMap.set(ref, { ref, name: field.name || ref.slice('Custom.'.length) });
+              }
+            }
+          }
+          return { hiddenStates: [...hiddenStates], customFields: [...customMap.values()] };
+        })
+        .catch(() => {
+          projectMetaCache.delete(key);
+          return { hiddenStates: [], customFields: [] };
+        }),
+    );
+  }
+  return projectMetaCache.get(key);
+}
+
+async function hiddenStatesForProject(r, baseHidden = []) {
+  const { hiddenStates } = await projectMeta(r);
+  return [...new Set([...baseHidden, ...hiddenStates])];
+}
+
+async function customFieldsForProject(r) {
+  const { customFields } = await projectMeta(r);
+  return customFields;
+}
+
+function formatFieldValue(raw) {
+  if (raw == null || raw === '') return '';
+  if (typeof raw === 'object') return raw.displayName || raw.name || '';
+  const text = String(raw).trim();
+  const isoDate = text.match(/^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}:\d{2}/);
+  return isoDate ? isoDate[1] : text;
+}
+
+function toWorkItem(w, r, customFields = []) {
   const f = w.fields || {};
+  const custom = [];
+  for (const field of customFields) {
+    const val = formatFieldValue(f[field.ref]);
+    if (val) custom.push({ ref: field.ref, name: field.name, value: val });
+  }
   return {
     id: w.id,
     type: f['System.WorkItemType'],
@@ -488,19 +549,54 @@ function toWorkItem(w, r) {
       .split('\\')
       .pop(),
     priority: f['Microsoft.VSTS.Common.Priority'],
+    assignedTo: f['System.AssignedTo']?.displayName || '',
+    createdBy: f['System.CreatedBy']?.displayName || '',
+    tags: String(f['System.Tags'] || '')
+      .split(';')
+      .map((tag) => tag.trim())
+      .filter(Boolean),
+    custom,
     changedAt: f['System.ChangedDate'],
     url: `${webBase(r)}/_workitems/edit/${w.id}`,
   };
 }
 
-async function fetchWorkItems(r, hidden) {
-  return value(await command(['boards', 'query', '--wiql', wiql(hidden, r.project)], r))
-    .slice(0, 100)
-    .map((item) => toWorkItem(item, r));
+async function fetchWorkItems(r, hidden, options = {}) {
+  const assignedToMe = options.assignedToMe !== false;
+  const meta = await projectMeta(r);
+  const mergedHidden = [...new Set([...hidden, ...meta.hiddenStates])];
+  const extraFields = meta.customFields.map((field) => field.ref);
+  const limit = options.limit ?? (assignedToMe ? 100 : 300);
+  const query = wiql(mergedHidden, r.project, { assignedToMe, extraFields });
+  return value(await command(['boards', 'query', '--wiql', query], r))
+    .slice(0, limit)
+    .map((item) => toWorkItem(item, r, meta.customFields));
 }
 const showWorkItem = (r, w) => command(['boards', 'work-item', 'show', '--id', String(w.id), '--expand', 'all'], r);
+// azure-devops CLI 1.0.6 parses api-version with float(v.replace('-preview', '')), so '7.1-preview.4' crashes.
 const workComments = async (r, w) =>
-  value(await invoke(r, 'wit', 'comments', { project: r.project, workItemId: w.id }, { version: '7.1-preview.4' }));
+  value(await invoke(r, 'wit', 'comments', { project: r.project, workItemId: w.id }, { version: '7.1-preview' }));
+// Download an ADO attachment to disk using raw output because invoke.py rejects non-JSON without --out-file.
+async function downloadAttachment(r, projectId, attachmentId, outPath) {
+  const args = [
+    'devops',
+    'invoke',
+    '--area',
+    'wit',
+    '--resource',
+    'attachments',
+    '--route-parameters',
+    `project=${projectId || r.project}`,
+    `id=${attachmentId}`,
+    '--api-version',
+    '7.1',
+    '--accept-media-type',
+    'application/octet-stream',
+    '--out-file',
+    outPath,
+  ];
+  return command(args, r, { raw: true, timeout: 60000 });
+}
 async function workStates(r, w) {
   const key = `${r.org}/${r.project}/${w.type}`;
   if (!stateCache.has(key))
@@ -578,9 +674,12 @@ return {
   retryPlan,
   retryRun,
   wiql,
+  hiddenStatesForProject,
+  customFieldsForProject,
   fetchWorkItems,
   showWorkItem,
   workComments,
+  downloadAttachment,
   workStates,
   updateState,
   commentWorkItem,

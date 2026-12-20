@@ -373,14 +373,14 @@ function createApp({
     );
   }
 
-  async function loadPage(label, work) {
+  async function loadPage(label, work, options) {
     if (state.busy) return;
     const repo = state.repo;
     setState({ busy: true, message: { text: `Loading ${label}…`, paint: yellow } });
     try {
       const text = await work();
       if (state.repo === repo) {
-        terminal.pageText(text);
+        terminal.pageText(text, options);
         render();
         setState({ message: null });
       }
@@ -393,7 +393,11 @@ function createApp({
   function handlePrKey(key, pr, r) {
     const ref = `#${pr.id} ${pr.title}`;
     if (key === KEY.enter)
-      return loadPage(`#${pr.id}`, async () => views.prText(await az.showPr(r, pr), await az.fetchThreads(r, pr)));
+      return loadPage(
+        `#${pr.id}`,
+        async () => views.prMarkdown(await az.showPr(r, pr), await az.fetchThreads(r, pr)),
+        { markdown: true },
+      );
     if (key === 'c') return loadPage(`#${pr.id}`, async () => views.policiesText(pr, await az.fetchPolicies(r, pr)));
     if (key === 'o') return openUrl(pr.url);
     if (key === 'a') return confirm(`approve ${ref}`, () => runAction(`Approve #${pr.id}`, () => az.approvePr(r, pr)));
@@ -453,8 +457,17 @@ function createApp({
   async function handleWorkItemKey(key, item, r) {
     if (key === 'o') return openUrl(item.url);
     if (key === KEY.enter)
-      return loadPage(`#${item.id}`, async () =>
-        views.workItemText(await az.showWorkItem(r, item), await az.workComments(r, item)),
+      return loadPage(
+        `#${item.id}`,
+        async () => {
+          const [detail, comments, customFields] = await Promise.all([
+            az.showWorkItem(r, item),
+            az.workComments(r, item),
+            az.customFieldsForProject(r),
+          ]);
+          return views.workItemMarkdown(detail, comments, customFields);
+        },
+        { markdown: true },
       );
     if (key === 'c') {
       if (!state.busy) setState({ input: { item, repo: r, text: '' }, message: null });

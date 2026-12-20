@@ -40,14 +40,13 @@ test('PR markdown preserves description and quotes comments while escaping metad
   assert.doesNotMatch(result, /\x1b/);
 });
 
-test('work item HTML becomes escaped text and comments become quotes', () => {
+test('work item HTML converts to Markdown and renders comments cleanly', () => {
   const result = views.workItemMarkdown({ id: 9, fields: { 'System.Title': 'A [title]',
     'System.Description': '<p>Use &lt;tag&gt; and *text*\x1b</p>' } },
   [{ createdBy: { displayName: 'A * B' }, createdDate: new Date().toISOString(),
     text: '<p>hello &amp; *world*</p>' }]);
   assert.match(result, /A \\\[title\\\]/);
-  assert.match(result, /Use &lt;tag&gt; and \\\*text\\\*/);
-  assert.match(result, /A \\\* B · 0m\n> /);
-  assert.match(result, /> hello &amp; \\\*world\\\*/);
+  assert.match(result, /## Description\n\nUse <tag> and \*text\*/);
+  assert.match(result, /### A \\\* B · 0m\n\nhello & \*world\*/);
   assert.doesNotMatch(result, /\x1b/);
 });

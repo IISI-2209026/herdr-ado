@@ -70,7 +70,7 @@ test('empty output, explicit flags and changed head refusal', async () => {
   try {
     assert.deepEqual(await az.fetchWorkItems(r, ['Done']), []);
     await assert.rejects(az.approvePr(r, pr), /changed since/);
-    const args = f.calls()[0];
+    const args = f.calls().find((call) => call.includes('query'));
     for (const x of ['--org', '--project', '--only-show-errors', '--detect']) assert.ok(args.includes(x));
   } finally {
     f.restore();
