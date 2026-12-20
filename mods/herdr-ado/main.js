@@ -11,8 +11,8 @@ import { isWebUrl, opener } from './core/browser.js';
 import { DEFAULT_CONFIG, validateConfig } from './core/config.js';
 import { resolveRemote } from './core/remote.js';
 import {
-  adoPaneIds, ASSIGN_ME, chooseCwd, DEFAULT_WORK_FILTER, existingPanel, filtered, keyAction, newPaneId, pruneRegistry,
-  select, tabs, terminalName, terminalPlan, usesAllWorkItems, viewTitle, WORK_SORT_OPTIONS,
+  adoPaneIds, ASSIGN_ME, chooseCwd, DEFAULT_WORK_FILTER, existingPanel, filtered, formatBytes, keyAction, newPaneId,
+  pruneRegistry, select, tabs, terminalName, terminalPlan, usesAllWorkItems, viewTitle, WORK_SORT_OPTIONS,
 } from './ui/logic.js';
 import { actions } from './ui/actions.js';
 import { cards } from './ui/cards.js';
@@ -342,8 +342,17 @@ export default class Ado extends View {
       try {
         const files = await readdir(cacheDir);
         this.cacheCount = files.length;
+        if (!files.length) {
+          this.cacheSize = '';
+        } else {
+          // Use du -sk instead of fs.stat because Herdr's fs/promises shim does not guarantee stat().
+          const result = await exec('du', ['-sk', cacheDir]);
+          const kb = result.code === 0 ? Number(result.stdout.trim().split(/\s+/)[0]) : 0;
+          this.cacheSize = kb > 0 ? formatBytes(kb * 1024) : '';
+        }
       } catch {
         this.cacheCount = 0;
+        this.cacheSize = '';
       }
       context.notify();
     });
@@ -363,9 +372,11 @@ export default class Ado extends View {
           }
         }
         this.cacheCount = 0;
+        this.cacheSize = '';
         this.message = `Cleared ${removed} cached file${removed === 1 ? '' : 's'}`;
       } catch {
         this.cacheCount = 0;
+        this.cacheSize = '';
         this.message = 'Cache is already empty';
       }
       context.notify();

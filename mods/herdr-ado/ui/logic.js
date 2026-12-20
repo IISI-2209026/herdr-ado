@@ -91,6 +91,13 @@ export function filterAndSortWorkItems(rows, filter = DEFAULT_WORK_FILTER, sort 
   });
   return sortWorkItems(list, sort);
 }
+export function formatBytes(bytes) {
+  if (!bytes || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
 export function filtered(rows, tab, voteOnly, failuresOnly, workFilter, workSort) {
   if (tab === 0 && voteOnly) return rows.filter((row) => row.isReviewer && row.myVote === 0 && !row.isAuthor);
   if (tab === 1 && failuresOnly) return rows.filter(failed);

@@ -305,7 +305,8 @@ export const panel = {
           this.configInput.focus();
           context.notify();
         }))
-        .child(this.button('clear-cache', `Clear cache (${this.cacheCount ?? 0})`,
+        .child(this.button('clear-cache',
+          `Clear cache (${this.cacheCount ?? 0}${this.cacheSize ? ` · ${this.cacheSize}` : ''})`,
           (context) => this.clearCache(context)))))
       .when(Boolean(this.message), (element) => element.child(this.message)))
       .when(Boolean(dialog), (element) => element.child(dialog));
