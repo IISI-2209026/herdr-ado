@@ -38,6 +38,9 @@ These use fictional mock data (org, people and runs).
 - Herdr desktop with herdr-core, Git, and Node.js 22 or newer for the terminal view.
 - Azure CLI with the `azure-devops` extension, authenticated with `az login` or `az devops login`.
 - `less` or `more` for terminal detail views, and `open` on macOS or `xdg-open` on Linux.
+- Optional: `glow` for colored Markdown rendering in the terminal view.
+- Optional: `viu` for inline and high-resolution image rendering in the terminal view (macOS, Linux, Windows).
+  Without `viu`, images stay as Markdown links.
 
 ## Install
 
@@ -62,17 +65,69 @@ inside the panel (on the Vulns tab it opens the alert in the browser). Escape or
 Selected cards show their action buttons. Write actions ask for confirmation in a dialog over the panel, which also
 holds the state picker and comment input.
 
+Work items support:
+- Multi-select filters (`Type`, `State`, `Assign To`, `Create By`) with `All` / `Clear` / `Done` buttons, keyword
+  search (title, `#id`, people, tags, custom fields), and sorting (`Updated`, `Priority`, `ID`).
+- Automatic hiding of localized `Completed` / `Removed` states via `wit/workItemTypes` metadata, plus automatic
+  discovery and display of project `Custom.*` fields in both list cards and detail views.
+- Rich detail view with isolated Markdown comment cards (auto-closing unclosed code fences), inline cached images
+  sized to their real aspect ratio, a click-to-zoom / drag-to-pan popup image viewer, and clickable attachments.
+- A **Clear cache** button inside the `?` (Help / Config) screen to remove downloaded images from
+  `mods/herdr-ado/.cache/`.
+
+Floating popup windows drag only by the title bar so the content area stays interactive.
+
 ## Terminal / phone
 
 The Terminal button or `t` opens a named herdr-core terminal for a local space, so it is also available on Herdr
-mobile. It reuses a live terminal for the repository. You can also run it directly:
+mobile. It reuses a live terminal for the repository (and falls back to `/bin/zsh -ic 'command -v node'` when a
+desktop GUI app does not inherit nvm/fnm `PATH`).
+
+### Standalone TUI (outside Herdr)
+
+You can run the terminal UI directly from any shell without opening Herdr:
 
 ```sh
-node mods/herdr-ado/terminal/panel.js org/project/repo
+# Inside any Azure DevOps Git clone (auto-detects the repo from git remote)
+node ~/.config/herdr-app/mods/herdr-ado/terminal/panel.js
+
+# Or specify a repository explicitly (org/project/repo or full ADO URL)
+node ~/.config/herdr-app/mods/herdr-ado/terminal/panel.js NYCU-SAO2/IISI-DORM-DEV/IISI-DORM-DEV-BACKEND
 ```
 
-An Azure DevOps URL is also accepted; with no argument the panel resolves the current directory's Git remote or name.
-The terminal view uses a pager for details and supports narrow screens.
+#### Add an `ado` alias
+
+For convenience, add an alias to `~/.zshrc` (or `~/.bashrc`):
+
+```sh
+alias ado='node ~/.config/herdr-app/mods/herdr-ado/terminal/panel.js'
+```
+
+Reload your shell (`source ~/.zshrc`), then run `ado` inside any ADO repository or `ado org/project/repo` from
+anywhere.
+
+If you run from the cloned fork repo instead of the installed mod folder:
+
+```sh
+alias ado='node ~/project/side/herdr-ado/mods/herdr-ado/terminal/panel.js'
+```
+
+On Windows PowerShell, add a function to your `$PROFILE`:
+
+```powershell
+function ado { node "$HOME\.config\herdr-app\mods\herdr-ado\terminal\panel.js" @args }
+```
+
+### Markdown and images in the terminal
+
+- **`Enter`**: renders Markdown via `glow` and pages through `less -R` (supports `j`/`k`/`/` search). When `viu` is
+  installed, images appear as ANSI block previews (`-b`, since `less -R` does not support Kitty/iTerm2/Sixel
+  escape sequences) with the original URL printed right underneath for Cmd-click/copy.
+- **`i` (Work tab)**: bypasses `less -R` and prints `glow` + `viu --protocol auto` directly to the TTY for
+  high-resolution images in supporting terminals (such as Herdr's built-in terminal). Scroll with terminal
+  scrollback; press `Enter`, `q`, or `Esc` to return.
+- Set `HERDR_ADO_VIU_PROTOCOL` (`auto`, `kitty`, `iterm`, `sixel`, `blocks`) to override the `viu` protocol.
+- Both desktop and terminal views share the same image cache at `mods/herdr-ado/.cache/`.
 
 ## Keys
 
@@ -84,7 +139,7 @@ The terminal view uses a pager for details and supports narrow screens.
 | p, t | Toggle window, open terminal (desktop) |
 | c, a, m, v | PR policies, approve, complete/auto-complete, filter for my vote |
 | R, f | Retry CI, filter failures |
-| s, c | Work item state, comment |
+| s, c, i | Work item state, comment, direct hi-res view (terminal) |
 
 Desktop confirmations accept y or Enter, and n or Escape cancels. State selection uses j/k, arrows, Enter, or a
 click; Escape cancels. Terminal confirmations use y/N, and q or Escape exits the terminal panel.
@@ -109,7 +164,8 @@ edits the JSON. Reload the mod after changing `refresh_seconds`.
 Refresh has a 30-second minimum; merge method is `merge` or `squash`. The Azure CLI can't complete a PR with
 `rebase` or `rebaseMerge`, so those values (or a branch policy that only allows them) make Complete point you to the
 browser instead. Run limit is 1–100 and log tail is 50–5000 lines. `work_item_hidden_states` must be a non-empty
-list of state names; work items in those states are left out. Enable `security_tab` for alerts.
+list of state names; work items in those states are left out, and localized `Completed` / `Removed` states are also
+auto-detected per project via `wit/workItemTypes`. Enable `security_tab` for alerts.
 
 ## Known limitations
 

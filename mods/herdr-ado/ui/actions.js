@@ -44,6 +44,7 @@ export const actions = {
     if (action === 'terminal') return this.terminal(cx);
     if (action === 'help') {
       this.help = !this.help;
+      if (this.help) this.refreshCacheInfo?.(cx);
       cx.notify();
       return;
     }

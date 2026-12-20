@@ -298,12 +298,15 @@ export const panel = {
       .when(this.editingConfig, (element) => element.child(Input.new(this.configInput).h(36).px(6)
         .border_1().border_color(color.input).text_color(color.foreground))
         .child(this.button('save-config', 'Save', (context) => this.saveConfig(context))))
-      .when(!this.editingConfig, (element) => element.child(this.button('config', 'Config', (context) => {
-        this.configInput.set_value(JSON.stringify(this.config));
-        this.editingConfig = true;
-        this.configInput.focus();
-        context.notify();
-      })))
+      .when(!this.editingConfig, (element) => element.child(h_flex().gap(6).items_center()
+        .child(this.button('config', 'Config', (context) => {
+          this.configInput.set_value(JSON.stringify(this.config));
+          this.editingConfig = true;
+          this.configInput.focus();
+          context.notify();
+        }))
+        .child(this.button('clear-cache', `Clear cache (${this.cacheCount ?? 0})`,
+          (context) => this.clearCache(context)))))
       .when(Boolean(this.message), (element) => element.child(this.message)))
       .when(Boolean(dialog), (element) => element.child(dialog));
     root.child(h_flex().px(6).py(5).gap(4).children(tabs(this.config).map((name, index) =>

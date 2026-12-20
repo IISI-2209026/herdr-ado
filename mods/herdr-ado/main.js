@@ -4,7 +4,7 @@ import {
   appHome, checking, closeOverlay, exec, focused, hc, nextCommand, openOverlay,
   panes, props, readTextFile, run, setShared, shared, spaces, window as herdrWindow, writeTextFile,
 } from 'herdr';
-import { mkdir, writeFile, unlink } from 'fs/promises';
+import { mkdir, readdir, writeFile, unlink } from 'fs/promises';
 import { randomUUID } from 'crypto';
 import { createAz } from './core/az.js';
 import { isWebUrl, opener } from './core/browser.js';
@@ -332,6 +332,41 @@ export default class Ado extends View {
         }
       } catch (error) {
         this.message = String(error);
+      }
+      context.notify();
+    });
+  }
+  refreshCacheInfo(cx) {
+    const cacheDir = `${appHome()}/mods/herdr-ado/.cache`;
+    cx.spawn(async (context) => {
+      try {
+        const files = await readdir(cacheDir);
+        this.cacheCount = files.length;
+      } catch {
+        this.cacheCount = 0;
+      }
+      context.notify();
+    });
+  }
+  clearCache(cx) {
+    const cacheDir = `${appHome()}/mods/herdr-ado/.cache`;
+    cx.spawn(async (context) => {
+      let removed = 0;
+      try {
+        const files = await readdir(cacheDir);
+        for (const file of files) {
+          try {
+            await unlink(`${cacheDir}/${file}`);
+            removed += 1;
+          } catch {
+            // Skip entries that cannot be removed.
+          }
+        }
+        this.cacheCount = 0;
+        this.message = `Cleared ${removed} cached file${removed === 1 ? '' : 's'}`;
+      } catch {
+        this.cacheCount = 0;
+        this.message = 'Cache is already empty';
       }
       context.notify();
     });

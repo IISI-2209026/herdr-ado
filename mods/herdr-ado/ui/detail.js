@@ -1,6 +1,6 @@
 import { EditorState } from 'gpui-base';
 import { appHome, exec, settings } from 'herdr';
-import { mkdir } from 'fs/promises';
+import { mkdir, readdir } from 'fs/promises';
 import * as views from '../core/views.js';
 import { failed } from './logic.js';
 
@@ -66,13 +66,16 @@ export const detail = {
           if (imageRefs.length) {
             const cacheDir = `${appHome()}/mods/herdr-ado/.cache`;
             await mkdir(cacheDir, { recursive: true });
+            const cachedFiles = new Set(await readdir(cacheDir).catch(() => []));
             const downloaded = await Promise.allSettled(imageRefs.map(async (ref) => {
               const fileName = `${ref.id}${ref.ext}`;
               const fullPath = `${cacheDir}/${fileName}`;
-              try {
-                await this.az.downloadAttachment(repo, ref.projectId, ref.id, fullPath);
-              } catch (err) {
-                if (!/already exists/i.test(String(err?.stderr || err?.message || err))) throw err;
+              if (!cachedFiles.has(fileName)) {
+                try {
+                  await this.az.downloadAttachment(repo, ref.projectId, ref.id, fullPath);
+                } catch (err) {
+                  if (!/already exists/i.test(String(err?.stderr || err?.message || err))) throw err;
+                }
               }
               const dims = await imageDimensions(fullPath);
               return { id: ref.id, path: `mods/herdr-ado/.cache/${fileName}`, dims };

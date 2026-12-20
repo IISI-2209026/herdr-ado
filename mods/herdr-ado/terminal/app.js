@@ -61,7 +61,7 @@ function createApp({
       key: (x) => x.id,
       filter: () => true,
       count: (x) => String(x.length),
-      hint: '⏎ view · s state · c comment',
+      hint: '⏎ view · i hi-res · s state · c comment',
     },
     ...(config.security_tab
       ? [
@@ -378,9 +378,13 @@ function createApp({
     const repo = state.repo;
     setState({ busy: true, message: { text: `Loading ${label}…`, paint: yellow } });
     try {
-      const text = await work();
+      const payload = await work();
       if (state.repo === repo) {
-        terminal.pageText(text, options);
+        if (payload && typeof payload === 'object') {
+          await terminal.pageText(payload.markdown, { ...options, imageRefs: payload.imageRefs, repo: payload.repo });
+        } else {
+          await terminal.pageText(payload, options);
+        }
         render();
         setState({ message: null });
       }
@@ -456,7 +460,7 @@ function createApp({
   }
   async function handleWorkItemKey(key, item, r) {
     if (key === 'o') return openUrl(item.url);
-    if (key === KEY.enter)
+    if (key === KEY.enter || key === 'i')
       return loadPage(
         `#${item.id}`,
         async () => {
@@ -465,9 +469,11 @@ function createApp({
             az.workComments(r, item),
             az.customFieldsForProject(r),
           ]);
-          return views.workItemMarkdown(detail, comments, customFields);
+          const markdown = views.workItemMarkdown(detail, comments, customFields);
+          const imageRefs = views.extractWorkItemImageRefs(detail, comments);
+          return { markdown, imageRefs, repo: r };
         },
-        { markdown: true },
+        { markdown: true, direct: key === 'i' },
       );
     if (key === 'c') {
       if (!state.busy) setState({ input: { item, repo: r, text: '' }, message: null });
