@@ -94,7 +94,7 @@ You can run the terminal UI directly from any shell without opening Herdr:
 node ~/.config/herdr-app/mods/herdr-ado/terminal/panel.js
 
 # Or specify a repository explicitly (org/project/repo or full ADO URL)
-node ~/.config/herdr-app/mods/herdr-ado/terminal/panel.js NYCU-SAO2/IISI-DORM-DEV/IISI-DORM-DEV-BACKEND
+node ~/.config/herdr-app/mods/herdr-ado/terminal/panel.js my-org/my-project/my-repo
 ```
 
 #### Add an `ado` alias

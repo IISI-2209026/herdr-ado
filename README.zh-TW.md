@@ -84,7 +84,7 @@ herdr-app check ~/.config/herdr-app/mods/herdr-ado
 node ~/.config/herdr-app/mods/herdr-ado/terminal/panel.js
 
 # 或手動指定 repo（支援 org/project/repo 或完整 ADO URL）
-node ~/.config/herdr-app/mods/herdr-ado/terminal/panel.js NYCU-SAO2/IISI-DORM-DEV/IISI-DORM-DEV-BACKEND
+node ~/.config/herdr-app/mods/herdr-ado/terminal/panel.js my-org/my-project/my-repo
 ```
 
 #### 設定 `ado` alias
