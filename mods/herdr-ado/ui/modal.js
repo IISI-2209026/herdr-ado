@@ -1,5 +1,5 @@
 import { div, svg } from 'gpui-kit';
-import { h_flex, Input, v_flex } from 'gpui-base';
+import { Editor, h_flex, Input, v_flex } from 'gpui-base';
 import { theme } from 'herdr';
 
 export const modal = {
@@ -8,7 +8,11 @@ export const modal = {
     this.confirmation = null;
     this.picker = null;
     this.filterPicker = null;
+    this.agentDialog = null;
     this.comment = null;
+    this.editMenu = null;
+    this.modelInputFocused = false;
+    this.agentPromptFocused = false;
     this.handle.focus();
     cx.notify();
   },
@@ -31,11 +35,13 @@ export const modal = {
     const confirmation = this.confirmation;
     const picker = this.picker;
     const filterPicker = this.filterPicker;
+    const agentDialog = this.agentDialog;
     const comment = this.comment;
-    if (!confirmation && !picker && !filterPicker && !comment) return null;
+    if (!confirmation && !picker && !filterPicker && !agentDialog && !comment) return null;
     const color = theme();
     const title = confirmation?.title || (picker ? `Set state · #${picker.row.id}` :
-      filterPicker ? filterPicker.title : `Comment on #${comment.id}`);
+      filterPicker ? filterPicker.title :
+      agentDialog ? `Send #${agentDialog.item.id} to Agent` : `Comment on #${comment.id}`);
     const card = v_flex().w_full().max_w(380).p(16).gap(10).rounded(10).bg(color.popover)
       .border_1().border_color(color.border)
       .on_mouse_down('left', (_event, cx) => cx.stop_propagation())
@@ -75,6 +81,65 @@ export const modal = {
             this.pickFilterOption(index, cx);
           }).child(label);
       })));
+    } else if (agentDialog) {
+      const selectedAgent = agentDialog.agents[agentDialog.agentIndex];
+      const agentKey = selectedAgent?.run?.[0] || selectedAgent?.id || '';
+      const presets = this.config.agent_models?.[agentKey] || [];
+      card.child(v_flex().gap(8)
+        .child(div().text_size(11).text_color(color.muted).child('Agent'))
+        .when(!agentDialog.agents.length, (element) =>
+          element.child(div().text_color(color.blocked).child('No installed agents found')))
+        .when(agentDialog.agents.length > 0, (element) =>
+          element.child(h_flex().flex_wrap().gap(4).children(agentDialog.agents.map((agent, index) =>
+            this.button(`agent-opt-${index}`, agent.name || agent.run?.[0] || 'Agent', (cx) => {
+              this.selectAgentInDialog(index, cx);
+            }, index === agentDialog.agentIndex)))))
+        .child(div().text_size(11).text_color(color.muted).child('Model (optional; blank = default)'))
+        .when(presets.length > 0, (element) =>
+          element.child(h_flex().flex_wrap().gap(4)
+            .child(this.button('model-default', 'Default', (cx) => {
+              this.setAgentModel('', cx);
+            }, !agentDialog.model))
+            .children(presets.map((m, index) =>
+              this.button(`model-opt-${index}`, m, (cx) => this.setAgentModel(m, cx), agentDialog.model === m)))))
+        .child(Input.new(this.modelInput).w_full().h(30).px(6).rounded(5)
+          .border_1().border_color(color.input).text_size(11).text_color(color.foreground))
+        .child(div().id('agent-prompt-label').text_size(11).text_color(color.muted).cursor_pointer()
+          .on_click((_event, cx) => {
+            cx.stop_propagation();
+            this.agentPromptEditor.focus();
+            this.agentPromptFocused = true;
+            cx.notify();
+          })
+          .child(`Prompt — ${agentDialog.promptName || '分析 Work Item'} (editable · tab: #${agentDialog.item.id} 分析)`))
+        .child(div().id('agent-prompt-box').flex_none().w_full().rounded(6).bg(color.surface)
+          .border_1().border_color(color.input).p(4).cursor_text()
+          .on_mouse_down('left', (_event, cx) => {
+            cx.stop_propagation();
+            // Refocus only when coming from outside so dragging inside keeps native text selection.
+            if (!this.agentPromptFocused) {
+              this.agentPromptEditor.focus();
+              this.agentPromptFocused = true;
+              cx.notify();
+            }
+          })
+          .on_mouse_down('right', (_event, cx) => {
+            cx.stop_propagation();
+            this.openEditMenu(this.agentPromptEditor, cx);
+          })
+          .child(Editor.new(this.agentPromptEditor).w_full().h(120)))
+        .when(this.editMenu?.editor === this.agentPromptEditor, (element) =>
+          element.child(h_flex().gap(4).flex_wrap().items_center().pt(2)
+            .children([
+              ['cut', 'Cut'],
+              ['copy', 'Copy'],
+              ['paste', 'Paste'],
+              ['select_all', 'Select All'],
+              ['clear', 'Clear'],
+            ].map(([id, label]) => this.button(`em-${id}`, label, (cx) => this.runEditMenuAction(id, cx))))
+            .child(this.button('em-close', '×', (cx) => this.closeEditMenu(cx)))))
+        .when(Boolean(agentDialog.error), (element) =>
+          element.child(div().text_size(11).text_color(color.blocked).child(agentDialog.error))));
     } else {
       card.child(Input.new(this.input).w_full().h(32).px(6).border_1().border_color(color.input)
         .text_color(color.foreground));
@@ -86,6 +151,11 @@ export const modal = {
       buttons.child(this.modalButton('modal-all', 'All', false, (cx) => this.selectAllFilterPicker(cx)));
       buttons.child(this.modalButton('modal-clear', 'Clear', false, (cx) => this.clearFilterPicker(cx)));
       buttons.child(this.modalButton('modal-done', 'Done', true, (cx) => this.closeModal(cx)));
+    } else if (agentDialog) {
+      buttons.child(this.modalButton('modal-cancel', 'Cancel', false, (cx) => this.closeModal(cx)));
+      if (agentDialog.agents.length) {
+        buttons.child(this.modalButton('modal-launch', 'Launch', true, (cx) => this.launchAgent(cx)));
+      }
     } else {
       buttons.child(this.modalButton('modal-cancel', 'Cancel', false, (cx) => this.closeModal(cx), this.busy));
       if (confirmation) buttons.child(this.modalButton('modal-confirm', confirmation.verb, true,

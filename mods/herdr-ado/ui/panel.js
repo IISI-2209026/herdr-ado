@@ -169,6 +169,9 @@ export const panel = {
         element.child(h_flex().gap(4).flex_wrap().pt(2).children(header.tags.map((tag) =>
           div().px(5).py(1).rounded(4).bg(color.raised).text_size(10).text_color(color.accent).child(tag)))));
   },
+  hasModal() {
+    return Boolean(this.confirmation || this.picker || this.filterPicker || this.agentDialog || this.comment);
+  },
   renderSegment(seg, idPrefix) {
     const color = theme();
     if (seg.kind === 'heading') {
@@ -205,12 +208,12 @@ export const panel = {
               this.open(seg.url, context);
             }).child('↗ Open')));
     }
-    return TextView.markdown(idPrefix, seg.text || '').selectable(true);
+    return TextView.markdown(idPrefix, seg.text || '').selectable(!this.hasModal());
   },
   renderWorkItemBody() {
     const color = theme();
     const work = this.detailWork;
-    if (!work) return TextView.markdown('ado-detail', this.detailText || '').selectable(true);
+    if (!work) return TextView.markdown('ado-detail', this.detailText || '').selectable(!this.hasModal());
     return v_flex().gap(10)
       .when(Boolean(work.header), (element) => element.child(this.renderWorkItemHeader(work.header)))
       .children(work.blocks.map((seg, i) => this.renderSegment(seg, `ado-wi-b-${i}`)))
@@ -266,6 +269,9 @@ export const panel = {
         element.child(svg('mods/workspace-chrome/spinner.svg').size(12).text_color(color.working).spin(900)))
       .child(this.button('refresh', '↻', (context) => detail ? this.loadDetail(context) : this.refresh(context)));
     if (detail) {
+      if (detail.kind === 'workitem') {
+        header.child(this.button('send-agent', 'Agent', (context) => this.openAgentDialog(context)));
+      }
       header.child(this.button('browser', 'Open', (context) => this.open(this.detailUrl, context)));
       if (props()?.mode === 'window') header.child(this.button('close', '×', () => this.closeWindow()));
       root.child(header);
@@ -276,7 +282,7 @@ export const panel = {
       else if (detail.kind === 'workitem') body.child(v_flex().flex_1().min_h(0)
         .overflow_y_scroll().p(10).child(this.renderWorkItemBody()));
       else if (detail.kind === 'pr') body.child(v_flex().flex_1().min_h(0)
-        .overflow_y_scroll().p(10).child(TextView.markdown('ado-detail', this.detailText || '').selectable(true)));
+        .overflow_y_scroll().p(10).child(TextView.markdown('ado-detail', this.detailText || '').selectable(!this.hasModal())));
       else body.child(this.editor ? Editor.new(this.editor).flex_1().min_h(0) : div().p(10));
       return root.child(body).child(v_flex().flex_none().p(8).border_t(1).border_color(color.border)
         .on_mouse_down('left', (_event, context) => context.stop_propagation())
@@ -298,11 +304,63 @@ export const panel = {
       .when(this.editingConfig, (element) => element.child(Input.new(this.configInput).h(36).px(6)
         .border_1().border_color(color.input).text_color(color.foreground))
         .child(this.button('save-config', 'Save', (context) => this.saveConfig(context))))
-      .when(!this.editingConfig, (element) => element.child(h_flex().gap(6).items_center()
+      .when(this.editingPrompt, (element) => element.child(v_flex().gap(6).p(8).rounded(8)
+        .bg(color.surface).border_1().border_color(color.border)
+        .child(div().font_semibold().text_size(12).text_color(color.accent).child('Edit Prompt Template'))
+        .child(div().text_size(11).text_color(color.muted).child('Title'))
+        .child(Input.new(this.promptTitleInput).w_full().h(30).px(6).rounded(5)
+          .border_1().border_color(color.input).text_size(11).text_color(color.foreground))
+        .child(h_flex().justify_between().items_center()
+          .child(div().text_size(11).text_color(color.muted).child('Prompt'))
+          .child(div().text_size(10).text_color(color.dim)
+            .child('[[issue]] [[title]] [[type]] [[state]] [[url]]')))
+        .child(div().id('prompt-editor-box').flex_none().w_full().rounded(6).bg(color.background)
+          .border_1().border_color(color.input).p(4).cursor_text()
+          .on_mouse_down('left', (_event, context) => {
+            context.stop_propagation();
+            if (!this.promptInputFocused) {
+              this.promptEditor.focus();
+              this.promptInputFocused = true;
+              context.notify();
+            }
+          })
+          .on_mouse_down('right', (_event, context) => {
+            context.stop_propagation();
+            this.openEditMenu(this.promptEditor, context);
+          })
+          .child(Editor.new(this.promptEditor).w_full().h(140)))
+        .when(this.editMenu?.editor === this.promptEditor, (element) =>
+          element.child(h_flex().gap(4).flex_wrap().items_center().pt(2)
+            .children([
+              ['cut', 'Cut'],
+              ['copy', 'Copy'],
+              ['paste', 'Paste'],
+              ['select_all', 'Select All'],
+              ['clear', 'Clear'],
+            ].map(([id, label]) => this.button(`pm-${id}`, label, (context) => this.runEditMenuAction(id, context))))
+            .child(this.button('pm-close', '×', (context) => this.closeEditMenu(context)))))
+        .child(h_flex().gap(6).justify_end()
+          .child(this.button('cancel-prompt', 'Cancel', (context) => {
+            this.editingPrompt = false;
+            this.promptInputFocused = false;
+            this.promptTitleFocused = false;
+            this.handle.focus();
+            context.notify();
+          }))
+          .child(this.button('save-prompt', 'Save prompt', (context) => this.savePrompt(context))))))
+      .when(!this.editingConfig && !this.editingPrompt, (element) => element.child(h_flex().gap(6).items_center()
         .child(this.button('config', 'Config', (context) => {
           this.configInput.set_value(JSON.stringify(this.config));
           this.editingConfig = true;
           this.configInput.focus();
+          context.notify();
+        }))
+        .child(this.button('edit-prompt', 'Prompts', (context) => {
+          const entry = this.config.work_item_prompts?.[0] || { name: '分析 Work Item', template: '' };
+          this.promptTitleInput.set_value(entry.name || '');
+          this.promptEditor.set_value(entry.template || '');
+          this.editingPrompt = true;
+          this.promptEditor.focus();
           context.notify();
         }))
         .child(this.button('clear-cache',

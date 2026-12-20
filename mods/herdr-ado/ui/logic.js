@@ -91,6 +91,29 @@ export function filterAndSortWorkItems(rows, filter = DEFAULT_WORK_FILTER, sort 
   });
   return sortWorkItems(list, sort);
 }
+export function renderPromptTemplate(template, item = {}) {
+  const map = {
+    issue: String(item.id ?? ''),
+    title: String(item.title ?? ''),
+    type: String(item.type ?? ''),
+    state: String(item.state ?? ''),
+    url: String(item.url ?? ''),
+  };
+  return String(template || '').replace(/\[\[([a-zA-Z0-9_.-]+)\]\]/g, (match, key) => {
+    const lower = key.toLowerCase();
+    return Object.prototype.hasOwnProperty.call(map, lower) ? map[lower] : match;
+  });
+}
+export function buildAgentArgv(agentRun = [], model = '', prompt = '', profile = {}) {
+  const base = Array.isArray(agentRun) ? [...agentRun] : [];
+  const modelFlag = profile?.model_flag ?? '--model';
+  const promptFlag = profile?.prompt_flag ?? '';
+  const trimmedModel = String(model || '').trim();
+  const trimmedPrompt = String(prompt || '').trim();
+  if (trimmedModel) base.push(...(modelFlag ? [modelFlag, trimmedModel] : [trimmedModel]));
+  if (trimmedPrompt) base.push(...(promptFlag ? [promptFlag, trimmedPrompt] : [trimmedPrompt]));
+  return base;
+}
 export function formatBytes(bytes) {
   if (!bytes || bytes <= 0) return '0 B';
   if (bytes < 1024) return `${bytes} B`;

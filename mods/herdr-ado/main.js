@@ -1,7 +1,7 @@
 import { View } from 'gpui-kit';
-import { InputState, ScrollHandle } from 'gpui-base';
+import { EditorState, InputState, ScrollHandle } from 'gpui-base';
 import {
-  appHome, checking, closeOverlay, exec, focused, hc, nextCommand, openOverlay,
+  appHome, checking, closeOverlay, exec, focused, hc, knownAgents, nextCommand, notify, openOverlay,
   panes, props, readTextFile, run, setShared, shared, spaces, window as herdrWindow, writeTextFile,
 } from 'herdr';
 import { mkdir, readdir, writeFile, unlink } from 'fs/promises';
@@ -11,8 +11,9 @@ import { isWebUrl, opener } from './core/browser.js';
 import { DEFAULT_CONFIG, validateConfig } from './core/config.js';
 import { resolveRemote } from './core/remote.js';
 import {
-  adoPaneIds, ASSIGN_ME, chooseCwd, DEFAULT_WORK_FILTER, existingPanel, filtered, formatBytes, keyAction, newPaneId,
-  pruneRegistry, select, tabs, terminalName, terminalPlan, usesAllWorkItems, viewTitle, WORK_SORT_OPTIONS,
+  adoPaneIds, ASSIGN_ME, buildAgentArgv, chooseCwd, DEFAULT_WORK_FILTER, existingPanel, filtered, formatBytes,
+  keyAction, newPaneId, pruneRegistry, renderPromptTemplate, select, tabs, terminalName, terminalPlan,
+  usesAllWorkItems, viewTitle, WORK_SORT_OPTIONS,
 } from './ui/logic.js';
 import { actions } from './ui/actions.js';
 import { cards } from './ui/cards.js';
@@ -61,6 +62,43 @@ export default class Ado extends View {
     this.viewToken = 0;
     this.input = InputState.new({ placeholder: 'Comment…' });
     this.configInput = InputState.new({ placeholder: 'Config JSON' });
+    this.modelInput = InputState.new({ placeholder: 'Model (blank = default)' });
+    this.modelInputFocused = false;
+    this.modelInput.on('focus', () => { this.modelInputFocused = true; });
+    this.modelInput.on('blur', () => { this.modelInputFocused = false; });
+    this.modelInput.on('change', (_event, context) => {
+      if (this.agentDialog) {
+        this.agentDialog = { ...this.agentDialog, model: this.modelInput.value() };
+        context.notify();
+      }
+    });
+    this.modelInput.on('submit', (_event, context) => {
+      this.modelInputFocused = false;
+      this.handle.focus();
+      context.notify();
+    });
+    this.promptTitleInput = InputState.new({ placeholder: 'Prompt title…' });
+    this.promptTitleFocused = false;
+    this.promptTitleInput.on('focus', () => { this.promptTitleFocused = true; });
+    this.promptTitleInput.on('blur', () => { this.promptTitleFocused = false; });
+    this.promptEditor = EditorState.new({
+      line_numbers: false,
+      folding: false,
+      soft_wrap: true,
+      font_size: 12,
+    });
+    this.promptInputFocused = false;
+    this.promptEditor.on('focus', () => { this.promptInputFocused = true; });
+    this.promptEditor.on('blur', () => { this.promptInputFocused = false; });
+    this.agentPromptEditor = EditorState.new({
+      line_numbers: false,
+      folding: false,
+      soft_wrap: true,
+      font_size: 12,
+    });
+    this.agentPromptFocused = false;
+    this.agentPromptEditor.on('focus', () => { this.agentPromptFocused = true; });
+    this.agentPromptEditor.on('blur', () => { this.agentPromptFocused = false; });
     this.workSearch = InputState.new({ placeholder: 'Filter title, #id, tag…' });
     this.workSearchFocused = false;
     this.workSearch.on('focus', () => {
@@ -336,6 +374,168 @@ export default class Ado extends View {
       context.notify();
     });
   }
+  openEditMenu(editor, cx) {
+    this.editMenu = { editor };
+    cx.notify();
+  }
+  closeEditMenu(cx) {
+    this.editMenu = null;
+    cx.notify();
+  }
+  runEditMenuAction(action, cx) {
+    const editor = this.editMenu?.editor;
+    this.editMenu = null;
+    if (!editor) {
+      cx.notify();
+      return;
+    }
+    const text = editor.value();
+    const range = editor.selected_range();
+    const start = Math.min(range.start, range.end);
+    const end = Math.max(range.start, range.end);
+    if (action === 'select_all') {
+      editor.focus();
+      editor.set_selected_range({ start: 0, end: text.length });
+    } else if (action === 'copy') {
+      const selected = end > start ? text.slice(start, end) : text;
+      if (selected) cx.write_to_clipboard(selected);
+    } else if (action === 'cut') {
+      if (end > start) {
+        cx.write_to_clipboard(text.slice(start, end));
+        editor.replace('');
+      } else if (text) {
+        cx.write_to_clipboard(text);
+        editor.set_value('');
+      }
+      editor.focus();
+    } else if (action === 'paste') {
+      const clip = cx.read_from_clipboard();
+      if (clip != null) {
+        editor.focus();
+        editor.replace(clip);
+      }
+    } else if (action === 'clear') {
+      editor.set_value('');
+      editor.focus();
+    }
+    cx.notify();
+  }
+  savePrompt(cx) {
+    const name = this.promptTitleInput.value().trim() || '分析 Work Item';
+    const template = this.promptEditor.value().trim();
+    if (!template) {
+      this.message = 'Prompt template cannot be empty';
+      cx.notify();
+      return;
+    }
+    cx.spawn(async (context) => {
+      try {
+        const prompts = [...(this.config.work_item_prompts || [])];
+        if (prompts.length) prompts[0] = { ...prompts[0], name, template };
+        else prompts.push({ name, template });
+        const config = validateConfig({ ...this.config, work_item_prompts: prompts });
+        const nextText = `${JSON.stringify(config, null, 2)}\n`;
+        await writeTextFile(`${appHome()}/mods/herdr-ado/config.json`, nextText, this.configText);
+        this.configText = nextText;
+        this.config = config;
+        localStorage.setItem('config', JSON.stringify(config));
+        this.editingPrompt = false;
+        this.promptInputFocused = false;
+        this.promptTitleFocused = false;
+        this.message = 'Prompt saved';
+        this.handle.focus();
+      } catch (error) {
+        this.message = `Prompt: ${error.message}`;
+      }
+      context.notify();
+    });
+  }
+  openAgentDialog(cx) {
+    if (!this.view || this.view.kind !== 'workitem' || !this.space) return;
+    const header = this.detailWork?.header;
+    const item = {
+      id: this.view.id,
+      title: header?.title || this.view.title || '',
+      type: header?.type || '',
+      state: header?.state || '',
+      url: this.detailUrl || '',
+    };
+    const template = this.config.work_item_prompts?.[0]?.template || '';
+    const preview = renderPromptTemplate(template, item);
+    cx.spawn(async (context) => {
+      try {
+        const all = await knownAgents({ on: this.space?.machine });
+        const agents = (all || []).filter((agent) => agent.installed && agent.run?.length);
+        const lastAgent = localStorage.getItem('lastAgent') || '';
+        const lastModel = localStorage.getItem('lastModel') || '';
+        const agentIndex = Math.max(0, agents.findIndex((agent) => (agent.run?.[0] || agent.id) === lastAgent));
+        this.modelInput.set_value(lastModel);
+        this.agentPromptEditor.set_value(preview);
+        this.agentDialog = {
+          item,
+          agents,
+          agentIndex,
+          model: lastModel,
+          promptName: this.config.work_item_prompts?.[0]?.name || '分析 Work Item',
+          error: null,
+        };
+        this.modelInputFocused = false;
+        this.agentPromptFocused = true;
+        this.agentPromptEditor.focus();
+      } catch (error) {
+        this.message = `Agents: ${error.message || error}`;
+      }
+      context.notify();
+    });
+  }
+  selectAgentInDialog(index, cx) {
+    if (!this.agentDialog) return;
+    this.agentDialog = { ...this.agentDialog, agentIndex: index, error: null };
+    cx.notify();
+  }
+  setAgentModel(model, cx) {
+    if (!this.agentDialog) return;
+    this.modelInput.set_value(model);
+    this.agentDialog = { ...this.agentDialog, model, error: null };
+    cx.notify();
+  }
+  launchAgent(cx) {
+    const dialog = this.agentDialog;
+    if (!dialog || !dialog.agents.length || !this.space) return;
+    const agent = dialog.agents[dialog.agentIndex];
+    const model = String(this.modelInput.value() || dialog.model || '').trim();
+    const task = this.agentPromptEditor.value().trim();
+    if (!task) {
+      this.agentDialog = { ...dialog, error: 'Prompt cannot be empty' };
+      cx.notify();
+      return;
+    }
+    const agentKey = (agent.run?.[0] || agent.id || '').split('/').pop();
+    const profile = this.config.agent_profiles?.[agentKey] || { model_flag: '--model', prompt_flag: '' };
+    // Pass the prompt inside argv using each agent's own flag because tab.new's `task` is positional-only.
+    const argv = buildAgentArgv(agent.run, model, task, profile);
+    const tabName = `#${dialog.item.id} 分析`;
+    const folder = this.cwd || this.space.folder || undefined;
+    try {
+      run('tab.new', {
+        name: tabName,
+        space: this.space.id,
+        ...(folder ? { folder } : {}),
+        argv,
+      });
+      localStorage.setItem('lastAgent', agent.run?.[0] || agent.id || '');
+      localStorage.setItem('lastModel', model);
+      this.agentDialog = null;
+      this.modelInputFocused = false;
+      this.agentPromptFocused = false;
+      this.message = `Launched ${agent.name || agent.run?.[0]} for #${dialog.item.id}`;
+      notify({ title: 'Azure DevOps', body: this.message, level: 'info' });
+      this.handle.focus();
+    } catch (error) {
+      this.agentDialog = { ...dialog, error: String(error.message || error) };
+    }
+    cx.notify();
+  }
   refreshCacheInfo(cx) {
     const cacheDir = `${appHome()}/mods/herdr-ado/.cache`;
     cx.spawn(async (context) => {
@@ -577,6 +777,22 @@ export default class Ado extends View {
       cx.notify();
       return;
     }
+    if (this.agentDialog) {
+      if (this.modelInputFocused || this.agentPromptFocused) {
+        if (key === 'escape') {
+          this.modelInputFocused = false;
+          this.agentPromptFocused = false;
+          this.handle.focus();
+          cx.notify();
+        }
+        return;
+      }
+      if (key === 'escape') this.closeModal(cx);
+      else if (key === 'enter') this.launchAgent(cx);
+      cx.stop_propagation();
+      cx.notify();
+      return;
+    }
     if (this.comment) {
       if (key === 'escape') this.closeModal(cx);
       cx.stop_propagation();
@@ -592,6 +808,15 @@ export default class Ado extends View {
     if (this.tab === 2 && this.workSearchFocused) {
       if (key === 'escape') {
         this.workSearchFocused = false;
+        this.handle.focus();
+        cx.notify();
+      }
+      return;
+    }
+    if (this.editingPrompt && (this.promptInputFocused || this.promptTitleFocused)) {
+      if (key === 'escape') {
+        this.promptInputFocused = false;
+        this.promptTitleFocused = false;
         this.handle.focus();
         cx.notify();
       }
